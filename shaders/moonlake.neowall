@@ -4,6 +4,7 @@ pass {
   Scene {
     format rgba16f
     ch0 moonlake-noise.png
+    ch1 moonlake-lroc.jpg
     wrap repeat
     filter linear
   }

@@ -1,6 +1,6 @@
 // moonlake.glsl — «Озеро лунного отражения» (Bloodborne) под живым небом.
-// Светила и звёзды считаются по локальному времени Москвы (iDate).
-// Камера всегда наведена на светило; горизонт на высоте глаз.
+// Сумерки и звёзды следуют московскому небу. Дуги светил сжаты для кадра.
+// Кровавая луна — по локальным часам NeoWall (iDate.w).
 #define LAT 55.7558
 #define LON 37.6173
 #define TZ  3.0
@@ -19,18 +19,18 @@ float h21(vec2 p)  { return nwHash21(p); }
 float vn(vec2 p)   { return nwValueNoise(p); }
 
 // ---------- камера ----------
-// Перспективная (rectilinear) камера: вертикальный угол обзора ~100°,
-// горизонт остаётся в кадре, а светило — выше него. Без растяжения кругов.
+// Перспективная камера: 72° по вертикали, горизонт почти на середине кадра.
+const float CAM_YAW = 196.2;
+const float CAM_PITCH = 0.8;
+const float CAM_FOCAL = 1.3764; // cot(36°)
 mat3 cameraBasis(float yawDeg, float pitchDeg) {
     vec3 fw = dirFromAzEl(yawDeg, pitchDeg);
     vec3 rt = normalize(cross(fw, vec3(0.0, 1.0, 0.0)));
     vec3 up = cross(rt, fw);
     return mat3(rt, up, fw);
 }
-vec3 rayDir(vec2 fc, vec2 res, mat3 ca) {
-    vec2 p = (2.0 * fc - res) / res.y;
-    float focal = 1.3764;                        // tan(36°) -> FOV 72° по вертикали
-    return normalize(ca * vec3(p.x + 0.40, p.y, focal));
+vec3 rayDir(vec2 screen, mat3 ca) {
+    return normalize(ca * vec3(screen, CAM_FOCAL));
 }
 
 const int NSTARS = 126;
@@ -794,24 +794,11 @@ vec3 horToEq(float azDeg, float elDeg, float sinLat, float cosLat) {
 }
 
 // Солнце: низкоточная формула Meeus. n — дни от J2000.
-vec3 sunEqVec(float n, out float eclLon) {
+vec3 sunEqVec(float n) {
     float L = mod(280.460 + 0.9856474 * n, 360.0);
     float g = mod(357.528 + 0.9856003 * n, 360.0) * DEG;
     float lam = (L + 1.915 * sin(g) + 0.020 * sin(2.0 * g)) * DEG;
     float eps = (23.439 - 0.0000004 * n) * DEG;
-    eclLon = lam;
-    float ra = atan(cos(eps) * sin(lam), cos(lam));
-    float dec = asin(sin(eps) * sin(lam));
-    return vec3(cos(dec) * cos(ra), cos(dec) * sin(ra), sin(dec));
-}
-
-// Луна: фаза точная (синодический месяц), положение — эклиптическая
-// долгота Солнца + элонгация (погрешность несколько градусов — для обоев ок).
-vec3 moonEqVec(float n, float sunLon, out float elong) {
-    float age = mod(n - 5.1, 29.530588853);
-    elong = age / 29.530588853 * 6.28318530718;
-    float lam = sunLon + elong;
-    float eps = 23.439 * DEG;
     float ra = atan(cos(eps) * sin(lam), cos(lam));
     float dec = asin(sin(eps) * sin(lam));
     return vec3(cos(dec) * cos(ra), cos(dec) * sin(ra), sin(dec));
@@ -826,53 +813,54 @@ vec3 starTint(float c) {
 }
 
 
-// ── Небесная механика для одного пикселя: светила + их мировые направления ──
-// Заполняет глобальные переменные; вызывается в начале каждого прохода.
-float g_sunEl, g_sunAz, g_moonEl, g_moonAz, g_moonK, g_elong;
-float g_darkness, g_nightAmt, g_deepNight, g_moonWash;
-vec3 g_sunDirW, g_moonDirW;
+// The real solar elevation sets the light. The sun arcs across the frame;
+// the full moon rises and falls over the middle of the lake.
+float g_sunEl, g_darkness, g_deepNight, g_moonWash;
+float g_twilight, g_dawn, g_blood, g_sunR, g_moonR, g_moonLight;
+float g_moonY, g_moonScreenR;
+vec3 g_sunDirV, g_moonDirV;
 
 void skyClock() {
     float sinLat = sin(LAT * DEG), cosLat = cos(LAT * DEG);
     float nInt, frac;
     float n = julianN(nInt, frac);
-    float lst = lstDeg(nInt, frac);
-    float sunLon;
-    vec3 sunEq = sunEqVec(n, sunLon);
-    float sunH = (lst - atan(sunEq.y, sunEq.x) * RAD) * DEG;
-    g_sunEl = asin(clamp(sinLat * sunEq.z + cosLat * cos(sunH) * length(sunEq.xy), -1.0, 1.0)) * RAD;
-    g_sunAz = atan(-sin(sunH) * length(sunEq.xy),
-                   cosLat * sunEq.z - sinLat * cos(sunH) * length(sunEq.xy)) * RAD;
-    if (g_sunAz < 0.0) g_sunAz += 360.0;
+    vec3 sunEq = sunEqVec(n);
+    float H = mod(lstDeg(nInt, frac) - atan(sunEq.y, sunEq.x)*RAD + 180.0, 360.0)-180.0;
+    float a = sinLat*sunEq.z, b = cosLat*length(sunEq.xy);
+    g_sunEl = asin(clamp(a + b*cos(H*DEG), -1.0, 1.0))*RAD;
+    g_darkness = 1.0-smoothstep(-15.0, 5.0, g_sunEl);
+    g_deepNight = 1.0-smoothstep(-18.0, -9.0, g_sunEl);
+    g_twilight = smoothstep(-19.0,-6.0,g_sunEl)*(1.0-smoothstep(1.0,16.0,g_sunEl));
+    g_dawn = 1.0-smoothstep(-18.0,18.0,H);
 
-    vec3 moonEq = moonEqVec(n, sunLon, g_elong);
-    float moonH = (lst - atan(moonEq.y, moonEq.x) * RAD) * DEG;
-    g_moonEl = asin(clamp(sinLat * moonEq.z + cosLat * cos(moonH) * length(moonEq.xy), -1.0, 1.0)) * RAD;
-    g_moonAz = atan(-sin(moonH) * length(moonEq.xy),
-                    cosLat * moonEq.z - sinLat * cos(moonH) * length(moonEq.xy)) * RAD;
-    if (g_moonAz < 0.0) g_moonAz += 360.0;
-    g_moonK = (1.0 - cos(g_elong)) * 0.5;
+    // One continuous orbit coordinate (0: sunrise, 1: sunset, 2: sunrise).
+    float halfDay = acos(clamp(-a/b,-0.999,0.999))*RAD;
+    float nightP = mod(H-halfDay,360.0)/(360.0-2.0*halfDay);
+    float orbit = abs(H) <= halfDay ? (H+halfDay)/(2.0*halfDay) : 1.0+nightP;
+    float side = cos(PI*orbit);
+    float sunElV = 20.0*tanh(g_sunEl/13.0);
+    float moonElV = 26.0*tanh(-g_sunEl/24.0);
 
-    g_darkness = (1.0 - smoothstep(-16.0, -4.0, g_sunEl));
-    g_nightAmt = 1.0 - smoothstep(-3.0, 1.0, g_sunEl);
-    g_deepNight = (1.0 - smoothstep(-17.0, -9.0, g_sunEl));
-    float moonUp = smoothstep(-2.0, 8.0, g_moonEl);
-    g_moonWash = g_moonK * moonUp;
-
-    g_sunDirW = dirFromAzEl(g_sunAz, g_sunEl);
-    g_moonDirW = dirFromAzEl(g_moonAz, g_moonEl);
+    // Soft 16-second fades inside [00:00, 03:00), with no iTime dependency.
+    float sec = mod(iDate.w,86400.0);
+    g_blood = smoothstep(0.0,16.0,sec)*(1.0-smoothstep(10784.0,10800.0,sec));
+    moonElV = mix(moonElV,22.5,g_blood);
+    g_sunR = mix(0.148,0.141,smoothstep(0.0,18.0,g_sunEl));
+    g_moonR = mix(0.168,0.290,g_blood);
+    // Hold sunrise/sunset near opposite edges, outside the Moon's central lane.
+    float sunX = -0.66*side * min(iResolution.x/iResolution.y,2.0);
+    float k = sunX / CAM_FOCAL;
+    float kc = k*cos(CAM_PITCH*DEG);
+    float ks = k*sin(CAM_PITCH*DEG);
+    float sunAz = atan(kc) + asin(ks*tan(sunElV*DEG)/sqrt(1.0+kc*kc));
+    g_sunDirV = dirFromAzEl(CAM_YAW+sunAz*RAD,sunElV);
+    g_moonDirV = dirFromAzEl(CAM_YAW,moonElV);
+    float moonPitch = (moonElV-CAM_PITCH)*DEG;
+    g_moonY = CAM_FOCAL*tan(moonPitch);
+    g_moonScreenR = CAM_FOCAL*tan(asin(g_moonR))/cos(moonPitch);
+    g_moonLight = 1.0-smoothstep(-5.0,1.5,g_sunEl);
+    g_moonWash = g_moonLight*smoothstep(0.0,9.0,moonElV)*mix(0.83,0.56,g_blood);
 }
-
-// Визуальная (сжатая) высота светила: азимут настоящий, а высота
-// прижимается к горизонту, чтобы светило и его отражение всегда были в кадре
-// (как в «Озере лунного отражения»).
-float visEl(float el) { return 20.0 * tanh(el / 20.0); }
-vec3 g_sunDirV, g_moonDirV;
-void skyVisual() {
-    g_sunDirV = dirFromAzEl(g_sunAz, visEl(g_sunEl));
-    g_moonDirV = dirFromAzEl(g_moonAz, visEl(g_moonEl));
-}
-
 
 // Звёздное время для текущего момента (повторный вызов julianN дешёв).
 float lstDegJulian() {
@@ -882,87 +870,48 @@ float lstDegJulian() {
 }
 
 
-void tangentBasis(vec3 d, out vec3 t1, out vec3 t2) {
-    vec3 up = abs(d.y) > 0.95 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
-    t1 = normalize(cross(up, d));
-    t2 = cross(d, t1);
+vec3 twilightTint() { return mix(vec3(1.0,0.30,0.095),vec3(1.0,0.46,0.31),g_dawn); }
+vec3 moonTint() { return mix(vec3(0.36,0.62,1.0),vec3(1.0,0.19,0.052),g_blood); }
+
+vec3 sunGlow(vec3 rd) {
+    float ang = acos(clamp(dot(rd,g_sunDirV),-1.0,1.0));
+    float R = asin(g_sunR);
+    float outside = max(ang-R,0.0);
+    float aa = 1.0/iResolution.y;
+    float disc = 1.0-smoothstep(R-aa,R+aa,ang);
+    float core = 1.0-0.28*smoothstep(R*0.55,R,ang);
+    float noon = smoothstep(-2.0,22.0,g_sunEl);
+    vec3 hot = mix(vec3(3.60,2.25,0.84),vec3(4.2,3.24,2.10),noon);
+    vec3 amber = mix(vec3(1.0,0.29,0.081),vec3(1.0,0.58,0.30),noon);
+    float halo = 0.56*exp(-outside*27.0)+0.23*exp(-outside*7.0);
+    return hot*disc*core + amber*halo;
 }
 
-vec3 sunGlow(vec3 rd, vec3 sunDirW, float sunEl) {
-    float cs = dot(rd, sunDirW);
-    float ang = acos(clamp(cs, -1.0, 1.0));
-    float ext = smoothstep(-1.0, 9.0, sunEl);
-    vec3 sunCol = mix(vec3(1.00, 0.42, 0.12), vec3(1.00, 0.95, 0.82), ext);
-    float R = 0.0093;
-    float bigR = R * mix(1.55, 1.0, ext);
-    float disc = 1.0 - smoothstep(bigR * 0.90, bigR, ang);
-    float glow = 0.00055 / (ang * ang + 0.00055);
-    float glowWide = 0.00004 / (ang * ang + 0.00004);
-    float vis = smoothstep(-3.0, 1.0, sunEl);
-    vec3 c = sunCol * (disc * 7.0 + glow * 1.2);
-    c += sunCol * (glowWide * 0.6) * vis;
-    c += vec3(1.0, 0.72, 0.45) * exp(-ang * 5.0) * 0.22 * vis;
-    return c;
-}
-
-const float MOON_R = 0.164;
-vec3 moonGlow(vec3 rd, vec3 moonDirW, vec3 sunDirW, float moonEl, float moonK, float elong) {
-    float cm = dot(rd, moonDirW);
-    float angM = acos(clamp(cm, -1.0, 1.0));
-    float R = MOON_R;
+vec3 moonGlow(vec2 xy, float rho, float disc) {
+    // Round, upright disk in screen space. Its world direction still drives
+    // the reflected disk, atmosphere and lighting at the lake's surface.
+    float R = asin(g_moonR);
+    float ang = R*rho;
+    float outside = max(ang-R,0.0);
     vec3 c = vec3(0.0);
-    if (angM < R * 5.0) {
-        vec3 t1, t2; tangentBasis(moonDirW, t1, t2);
-        vec2 o = vec2(dot(rd, t1), dot(rd, t2));
-        float r = length(o);
-        float rn = r / R;
-        if (rn < 1.05) {
-            vec3 sd3 = sunDirW - moonDirW * cm;
-            vec2 sdir = normalize(vec2(dot(sd3, t1), dot(sd3, t2)) + vec2(1e-5, 0.0));
-            float x = dot(o, sdir);
-            float y = dot(o, vec2(-sdir.y, sdir.x));
-            float halfChord = sqrt(max(R * R - y * y, 0.0));
-            float term = cos(elong) * halfChord;
-            float lit = smoothstep(term - R * 0.10, term + R * 0.10, x);
-            float discMask = 1.0 - smoothstep(R * 0.96, R, r);
-            vec2 muv = o / R;
-            float maria = nwFbm(muv * 1.15 + vec2(1.7, 0.9), 4);
-            float maria2 = nwFbm(muv * 2.9 + vec2(5.2, 2.4), 3);
-            float sea = smoothstep(0.40, 0.62, maria) * 0.72
-                      + smoothstep(0.46, 0.68, maria2) * 0.28;
-            vec2 cq = muv * 4.2 + vec2(3.0, 1.0);
-            vec2 ci = floor(cq);
-            vec2 cf = fract(cq);
-            float crat = 0.0;
-            for (int k = 0; k < 2; k++) {
-                vec2 c2 = ci + vec2(float(k) * 5.3, float(k) * 2.1);
-                float h = nwHash21(c2 + 1.3);
-                vec2 ctr = vec2(nwHash21(c2 + 4.7), nwHash21(c2 + 9.1));
-                float rr = 0.16 + 0.14 * h;
-                float dd = length(cf - ctr);
-                crat += ((1.0 - smoothstep(rr * 0.35, rr, dd)) - (1.0 - smoothstep(rr, rr * 1.5, dd)) * 0.55) * step(0.45, h);
-            }
-            crat = clamp(crat, 0.0, 1.0);
-            float relief = 1.0 - sea;
-            float limb = pow(max(1.0 - rn * rn, 0.0), 0.42);
-            vec3 albedo = mix(vec3(0.16, 0.27, 0.43), vec3(0.84, 0.91, 1.00), relief);
-            albedo *= 0.80 + 0.20 * limb;
-            albedo *= 0.94 + 0.16 * crat;
-            albedo *= 0.72 + 0.28 * limb;
-            vec3 mc = mix(vec3(0.004, 0.006, 0.012), albedo * 1.80, lit);
-            c = mix(c, mc, discMask);
-        }
+    if (disc > 0.0) {
+        // LRO colour map, NASA SVS CGI Moon Kit (svs.gsfc.nasa.gov/4720).
+        float r2 = min(dot(xy,xy),1.0);
+        float z = sqrt(1.0-r2);
+        float cm = sqrt(1.0-r2*g_moonR*g_moonR);
+        vec3 n = normalize(vec3(xy*(cm-g_moonR*z),z*cm+g_moonR*r2));
+        // NeoWall uploads this image in file row order (north at row zero).
+        vec2 uv = vec2(0.5+atan(n.x,n.z)/(2.0*PI), 0.5-asin(clamp(n.y,-1.0,1.0))/PI);
+        float rock = dot(textureLod(iChannel1,uv,0.0).rgb,vec3(0.29,0.61,0.10));
+        float terrain = smoothstep(0.52,0.91,rock);
+        // Cool blue maria, ivory highlands; the blood palette keeps the same detail.
+        vec3 cold = mix(vec3(0.055,0.14,0.33),vec3(0.92,1.33,1.90),terrain);
+        vec3 fire = mix(vec3(0.43,0.026,0.012),vec3(2.30,1.18,0.53),terrain);
+        float lowerLight = 0.67+0.45*smoothstep(-0.77,0.72,-xy.y);
+        c = mix(cold,fire,g_blood)*disc*(0.72+0.28*z)*lowerLight;
     }
-    float halo = 0.00060 / (angM * angM + 0.00060);
-    float haloWide = 0.000035 / (angM * angM + 0.000035);
-    // Днём луна бледнеет (рассеяние) и почти не читается на светлом небе.
-    float mvis = smoothstep(-4.0, 4.0, moonEl) * (0.30 + 0.70 * moonK)
-               * (1.0 - 0.93 * smoothstep(-6.0, 3.0, g_sunEl));
-    c += vec3(0.58, 0.70, 0.94) * halo * 0.50 * mvis;
-    c += vec3(0.42, 0.52, 0.78) * haloWide * 0.50 * mvis;
-    float limbGlow = exp(-max(angM - asin(R), 0.0) * 22.0);
-    c += vec3(0.021, 0.055, 0.105) * limbGlow * mvis;
-    return c;
+    float halo = 0.115*exp(-outside*31.0)+0.055*exp(-outside*8.0);
+    return c + moonTint()*halo*mix(1.0,1.65,g_blood);
 }
 
 // Звёзды: каталог ярких + созвездия + фоновое поле. Возвращает добавку света.
@@ -1117,7 +1066,7 @@ vec2 lakeSlope(vec2 p, float t, float ap) {
 }
 
 // A distant overcast vault, sampled in direction space so the layers don't
-// stretch into vanishing-point streaks. At night only thin, dark banks remain.
+// stretch into vanishing-point streaks. Also used as broad lighting variation in the water.
 vec2 skyVeil(vec3 rd) {
     vec2 wind = vec2(iTime*0.011,-iTime*0.004);
     vec2 qa = rd.xz*4.6+rd.y*vec2(-1.8,4.2)+wind;
@@ -1127,61 +1076,113 @@ vec2 skyVeil(vec3 rd) {
     return vec2(a,b);
 }
 
-// Single scattering below the distant veil. Smooth cloud shadows modulate
-// the lit air along the ray; no radial screen-space rays or opaque clouds.
-vec3 airScatter(vec3 rd, vec3 L, float power, float horizon) {
-    float mu = max(dot(rd,L),0.0);
-    float gate = smoothstep(0.45,0.75,mu)*smoothstep(0.0,0.06,L.y);
-    if (gate <= 0.0 || power <= 0.0) return vec3(0.0);
-    float reach = 1.0/(0.19 + 0.68*max(rd.y,0.0));
-    float sum = 0.0;
-    for (int i=0; i<6; ++i) {
-        float d = reach*(float(i)+0.5)/6.0;
-        vec3 p = rd*d;
-        vec2 uv = p.xz + L.xz*max(1.50-p.y,0.0)/(L.y+0.16);
-        float tr = smoothstep(0.33,0.65,lakeNoise(uv*vec2(0.9,1.55)+vec2(48.0,iTime*0.012)));
-        sum += exp(-1.1*p.y-0.17*d)*mix(0.32,1.0,tr);
-    }
-    return mix(vec3(0.31,0.34,0.40),vec3(0.047,0.11,0.20),g_darkness)
-           * (sum*reach/6.0)*pow(mu,9.0)*gate*power*(1.0-0.68*horizon);
+// Cloud sheet in the middle distance. The cloud mask and its cast
+// shadows use the same coordinates, so a shaft moves with its opening.
+float cloudShape(vec2 uv) {
+    vec2 q = uv*vec2(3.45,7.8) + vec2(13.7,26.3) + vec2(0.009,-0.004)*iTime;
+    vec2 warp = vec2(lakeNoise(q*0.60+39.2),lakeNoise(q*0.60-13.6))-0.5;
+    q += warp*0.72;
+    return 0.48*lakeNoise(q) + 0.25*lakeNoise(q*2.03+19.3)
+         + 0.13*lakeNoise(q*4.13-31.9) + 0.077*lakeNoise(q*8.44+56.8)
+         + 0.041*lakeNoise(q*17.23-9.1);
 }
 
-vec3 skyFull(vec3 rd) {
+// Openings fade independently, so the dawn and dusk disks can coexist
+// without a clearing sliding between them or casting a mismatched shadow.
+float cloudOpening(vec2 uv, vec4 source) {
+    return source.w*(1.0-smoothstep(source.z*0.84,source.z*1.64,length(uv-source.xy)));
+}
+float cloudMass(float shape, vec2 uv, vec4 sun, vec4 moon) {
+    float edge = mix(0.38,0.68,max(cloudOpening(uv,sun),cloudOpening(uv,moon)));
+    return smoothstep(edge-0.075,edge+0.135,shape);
+}
+
+// Integrate lit haze in front of the cloud deck (camera depth 0, deck 1).
+// For each point, trace toward a finite light behind the deck, evaluating
+// extinction where that ray meets it. No angular stripes or radial blur.
+float airScatter(vec3 rd, vec3 light, vec2 screen, vec2 source, vec4 sun, vec4 moon) {
+    float mu = max(dot(rd,light),0.0);
+    float cone = smoothstep(0.51,0.81,mu);
+    if (cone <= 0.0) return 0.0;
+    const float lightDepth = 2.35;
+    const int STEPS = 10;
+    float sum = 0.0;
+    float nearFog = lakeNoise(screen*vec2(1.4,2.1)+vec2(47.2,0.003*iTime));
+    for (int i=0; i<STEPS; ++i) {
+        float z = (float(i)+0.5)/float(STEPS);
+        float shadowT = (1.0-z)*lightDepth/(lightDepth-z);
+        vec2 uv = mix(screen,source,shadowT);
+        float mass = cloudMass(cloudShape(uv),uv,sun,moon);
+        float transmission = exp(-5.0*mass);
+        float height = max(rd.y,0.0)*z;
+        // More lit material in the mid-distance, falling off above the lake.
+        float density = z*z*exp(-z*1.55-height*mix(3.6,6.9,nearFog));
+        sum += transmission*density;
+    }
+    return sum*(7.7/float(STEPS))*cone*pow(mu,3.6);
+}
+
+vec3 skyFull(vec3 rd, vec2 screen) {
     float y = max(rd.y,0.0);
-    float hor = exp(-y*10.0);
-    vec2 veil = skyVeil(rd);
-    float level = (y-0.105)*10.0;
-    float band = exp(-level*level);
-    float broad = clamp(veil.x*0.70+veil.y*0.30,0.0,1.0);
-    float breaks = smoothstep(0.27,0.70,broad);
-    float solar = smoothstep(-7.0,3.0,g_sunEl);
+    float hor = exp(-y*9.0);
     float ns = max(dot(rd,g_moonDirV),0.0);
     float ds = max(dot(rd,g_sunDirV),0.0);
-    float mvis = smoothstep(-3.0,2.0,g_moonEl) * (0.19+0.81*g_moonK);
-    vec3 day = mix(vec3(0.36,0.40,0.49),vec3(0.59,0.63,0.72),breaks);
-    day *= 1.0-0.22*band*(0.5+0.5*veil.y);
-    day += mix(vec3(0.22,0.16,0.13),vec3(0.23,0.24,0.24),solar)*pow(ds,6.0)*solar;
-    vec3 night = mix(vec3(0.004,0.009,0.019),vec3(0.015,0.029,0.050),sqrt(hor));
-    night += (breaks-0.26)*vec3(0.015,0.027,0.043)*(0.44+0.56*pow(ns,4.0));
-    night += vec3(0.023,0.057,0.108)*mvis*pow(ns,15.0)*(0.82+0.18*veil.y);
-    vec3 col = mix(day,night,g_darkness);
-    {
-        if (g_darkness > 0.003) {
-            float az = worldAz(rd), el = worldEl(rd);
-            float occult = smoothstep(0.988,0.990,ns)*smoothstep(-4.0,1.0,g_moonEl);
-            float trans = mix(1.0,0.40,smoothstep(0.39,0.71,broad)*(0.44+0.56*band));
-            col += starField(rd,az,el,g_darkness,g_deepNight,g_moonWash)*(1.0-occult)*trans;
-        }
-        if (g_sunEl > -2.0) {
-            col += sunGlow(rd,g_sunDirV,g_sunEl)*mix(0.042,0.33,breaks)*solar;
-            col += airScatter(rd,g_sunDirV,solar,hor);
-        }
-        if (g_moonEl > -3.0) {
-            // No foreground clouds crossing the lunar disk.
-            col += moonGlow(rd,g_moonDirV,g_sunDirV,g_moonEl,g_moonK,g_elong)
-                   * mix(0.12,1.0,smoothstep(-5.0,7.0,-g_sunEl));
-            col += airScatter(rd,g_moonDirV,mvis*g_darkness,hor);
-        }
+    float solar = smoothstep(-13.0,-2.0,g_sunEl);
+    vec3 sunView = transpose(cameraBasis(CAM_YAW,CAM_PITCH))*g_sunDirV;
+    vec2 sunXY = CAM_FOCAL*sunView.xy/sunView.z;
+    float sunR = CAM_FOCAL*g_sunR/sunView.z;
+    vec2 moonXY = vec2(0.0,g_moonY);
+    float moonDom = smoothstep(0.26,0.82,g_darkness);
+    vec2 deckLight = mix(sunXY,moonXY,moonDom);
+    vec4 sun = vec4(sunXY,sunR,smoothstep(0.0,0.50,solar));
+    vec4 moon = vec4(moonXY,g_moonScreenR,g_moonLight);
+
+    // The open sky sits behind dark, irregular banks of cloud.
+    vec2 veil = skyVeil(rd);
+    vec3 day = mix(vec3(0.21,0.30,0.43),vec3(0.68,0.73,0.77),hor);
+    vec3 night = mix(vec3(0.004,0.011,0.027),vec3(0.014,0.033,0.055),hor);
+    night += moonTint()*mix(0.083,0.099,g_blood)*g_moonWash*pow(ns,8.0);
+    vec3 dusk = mix(vec3(0.030,0.056,0.109),vec3(0.16,0.15,0.15),hor);
+    dusk += twilightTint()*g_twilight*0.59*pow(ds,6.5)*exp(-y*2.6);
+    vec3 col = mix(mix(day,night,g_darkness),dusk,g_twilight*0.91);
+    float shape = cloudShape(screen);
+    float mass = cloudMass(shape,screen,sun,moon);
+    vec2 moonUV = (screen-moonXY)/g_moonScreenR;
+    float rho = length(moonUV);
+    float aa = 1.0/(iResolution.y*g_moonScreenR);
+    float moonDisc = 1.0-smoothstep(1.0-aa,1.0+aa,rho);
+    if (g_darkness > 0.003) {
+        col += starField(rd,worldAz(rd),worldEl(rd),g_darkness,g_deepNight,g_moonWash)
+             *(1.0-moonDisc*g_moonLight);
+    }
+    if (solar > 0.0) col += sunGlow(rd)*solar;
+    if (g_moonLight > 0.0) col += moonGlow(moonUV,rho,moonDisc)*g_moonLight;
+
+    // Sample the lighter, source-facing cloud rim separately from the body.
+    vec2 toward = deckLight-screen;
+    vec2 litUV = screen+toward*(0.028/max(length(toward),0.12));
+    float thinner = cloudMass(cloudShape(litUV),litUV,sun,moon);
+    float rim = max(mass-thinner,0.0);
+    float scallops = mix(0.58,1.17,smoothstep(0.16,0.81,veil.x));
+    vec3 dayBank = mix(vec3(0.086,0.117,0.156),vec3(0.26,0.30,0.34),hor);
+    vec3 duskBank = mix(vec3(0.028,0.041,0.066),vec3(0.11,0.11,0.12),hor);
+    vec3 nightBank = mix(vec3(0.002,0.006,0.014),vec3(0.008,0.019,0.030),hor);
+    nightBank = mix(nightBank,nightBank*vec3(1.40,0.78,0.71),g_blood);
+    vec3 bank = mix(mix(dayBank,nightBank,g_darkness),duskBank,g_twilight*0.91)*scallops;
+    float thinEdge = 0.56*rim + 0.13*mass*(1.0-mass);
+    vec3 warm = mix(vec3(0.60,0.70,0.83),twilightTint()*0.96,g_twilight);
+    vec3 cold = mix(vec3(0.21,0.38,0.61),vec3(0.68,0.18,0.077),g_blood);
+    col = mix(col,bank,mass*mix(0.87,0.965,g_darkness));
+    col += thinEdge*(warm*solar*pow(ds,7.0)+cold*g_moonWash*pow(ns,6.0));
+
+    // In-scattering is in front of the cloud layer, not painted on the disks.
+    if (solar > 0.001) {
+        float shafts = airScatter(rd,g_sunDirV,screen,sunXY,sun,moon);
+        col += mix(vec3(0.18,0.23,0.28),twilightTint()*0.62,g_twilight)*solar*shafts;
+    }
+    if (g_moonWash > 0.001) {
+        float shafts = airScatter(rd,g_moonDirV,screen,moonXY,sun,moon);
+        col += cold*0.43*g_moonWash*shafts;
     }
     return col;
 }
@@ -1216,39 +1217,38 @@ vec3 waterColor(vec3 rd, float dist, float footprint) {
     float cloud = skyVeil(vec3(r.x,max(y,0.0),r.z)).x;
     vec3 silver = mix(vec3(0.25,0.30,0.40),vec3(1.28,1.34,1.44),grazing);
     silver *= mix(0.68,1.23,smoothstep(0.20,0.75,cloud));
-    silver += vec3(0.24,0.23,0.21)*pow(sun,12.0)*smoothstep(-9.0,2.0,g_sunEl);
     float mirror = mix(0.17,1.0,fresnel)*open;
     vec3 day = mix(deepDay,silver,mirror);
+    vec3 dusk = mix(vec3(0.017,0.023,0.043),vec3(0.055,0.079,0.125),mirror);
+    dusk += twilightTint()*pow(sun,11.0)*mix(0.10,0.39,mirror);
 
-    // Broad blue sky reflection, fading rather than clipping when a
-    // facet points into the lake. No artificial sparkles outside the disk.
+    // Broad reflected sky, plus a disk broken by actual wave normals.
     vec3 flatMirror = vec3(rd.x,-rd.y,rd.z);
-    float moonUp = smoothstep(-2.0,3.5,g_moonEl);
-    float phase = (0.22+0.78*g_moonK)*moonUp;
     float toward = max(dot(flatMirror,g_moonDirV),0.0);
-    vec3 nightSky = vec3(0.012,0.025,0.046)*(0.78+0.46*grazing)+vec3(0.012,0.029,0.060)*pow(toward,11.0)*phase;
+    vec3 nightSky = mix(vec3(0.012,0.025,0.046),vec3(0.038,0.016,0.018),g_blood)*(0.78+0.46*grazing);
+    nightSky += moonTint()*0.065*pow(toward,11.0)*g_moonWash;
     vec3 night = mix(deepNight,nightSky,mix(0.15,0.91,fresnel)*mix(0.46,1.0,open));
-    if (g_darkness*phase > 0.001) {
+    vec3 col = mix(mix(day,night,g_darkness),dusk,g_twilight*0.84);
+    float solar = smoothstep(-10.0,0.0,g_sunEl);
+    if (solar > 0.0) {
+        float edge = sqrt(1.0-g_sunR*g_sunR);
+        float disc = smoothstep(edge-0.004,edge+0.002,sun);
+        vec3 heat = mix(vec3(1.65,0.53,0.135),vec3(1.32,1.05,0.72),smoothstep(-1.0,21.0,g_sunEl));
+        col += heat*solar*(disc*(0.60+0.50*fresnel)+0.13*pow(sun,43.0));
+    }
+    if (g_moonLight > 0.0) {
         vec3 nt = normalize(vec3(-0.29*slope.x,1.0,-0.34*slope.y));
         vec3 reflected = reflect(rd,nt);
-        float edge = sqrt(1.0-MOON_R*MOON_R);
+        float edge = sqrt(1.0-g_moonR*g_moonR);
         float disk = smoothstep(edge-0.0025,edge+0.0013,dot(reflected,g_moonDirV));
-        if (disk > 0.0 && g_moonK < 0.995) {
-            vec3 a,b; tangentBasis(g_moonDirV,a,b);
-            vec2 local = vec2(dot(reflected,a),dot(reflected,b));
-            vec2 lightSide = normalize(vec2(dot(g_sunDirV,a),dot(g_sunDirV,b))+vec2(1e-5,0.0));
-            float x = dot(local,lightSide);
-            float z = dot(local,vec2(-lightSide.y,lightSide.x));
-            float terminator = cos(g_elong)*sqrt(max(MOON_R*MOON_R-z*z,0.0));
-            disk *= smoothstep(terminator-0.012,terminator+0.012,x);
-        }
-        float penumbra = smoothstep(edge-0.014,edge+0.001,dot(flatMirror,g_moonDirV));
+        float penumbra = smoothstep(edge-0.014,edge+0.001,toward);
         float facet = smoothstep(0.58,0.98,dot(r,g_moonDirV));
         float ripples = smoothstep(-0.07,0.075,dot(slope,normalize(g_moonDirV.xz+vec2(1e-6))));
         float sheen = (0.16+0.84*facet)*(0.38+0.62*ripples);
-        night += phase*vec3(0.32,0.52,0.79)*(disk*sheen+0.027*penumbra);
+        vec3 pearl = mix(vec3(0.32,0.52,0.79),vec3(1.10,0.265,0.091),g_blood);
+        col += g_moonLight*pearl*(disk*sheen+0.027*penumbra);
     }
-    return mix(day,night,g_darkness);
+    return col;
 }
 
 // The same fog colours and density field span both sides of the
@@ -1265,20 +1265,20 @@ vec3 lakeMist(vec3 col, vec3 rd, float dist) {
     float opacity = depth*(0.72*low+0.28*upper);
     float glow = pow(max(dot(rd,g_moonDirV),0.0),4.0)*g_moonWash;
     vec3 day = mix(vec3(0.52,0.58,0.66),vec3(0.66,0.71,0.77),patch);
-    vec3 night = mix(vec3(0.014,0.028,0.049),vec3(0.028,0.053,0.085),patch);
-    night += vec3(0.014,0.026,0.045)*glow;
-    vec3 fog = mix(day,night,g_darkness)*(0.94+0.12*folds);
+    vec3 night = mix(vec3(0.010,0.028,0.034),vec3(0.022,0.057,0.066),patch);
+    night = mix(night,vec3(0.063,0.030,0.028)*(0.64+0.66*patch),g_blood);
+    night += moonTint()*0.047*glow;
+    float sunward = pow(max(dot(rd,g_sunDirV),0.0),5.0);
+    vec3 dusk = mix(vec3(0.051,0.095,0.106),vec3(0.105,0.164,0.174),patch);
+    dusk += twilightTint()*sunward*(0.10+0.11*patch);
+    vec3 fog = mix(mix(day,night,g_darkness),dusk,g_twilight*0.88)*(0.94+0.12*folds);
     return mix(col,fog,opacity);
 }
 
 vec3 renderScene(vec2 fc, vec2 res) {
-    skyVisual();
-    float nightW = smoothstep(-2.0,6.0,-g_sunEl);
-    float lightEl = mix(g_sunEl,g_moonEl,nightW);
-    vec3 lightDir = normalize(mix(g_sunDirW,g_moonDirW,nightW)+vec3(0.0,0.0001,0.0));
-    float yaw = lightEl > 1.0 ? worldAz(lightDir) : 280.0;
-    vec3 rd = rayDir(fc,res,cameraBasis(yaw,0.8));
-    if (rd.y > 0.0) return lakeMist(skyFull(rd),rd,1100.0);
+    vec2 screen = (2.0*fc-res)/res.y;
+    vec3 rd = rayDir(screen,cameraBasis(CAM_YAW,CAM_PITCH));
+    if (rd.y > 0.0) return lakeMist(skyFull(rd,screen),rd,1100.0);
     float d = min(CAM_H/max(-rd.y,0.0001),1100.0);
     float ap = max(d,d*d/CAM_H)/(iResolution.y*0.68);
     return lakeMist(waterColor(rd,d,ap),rd,d);
@@ -1303,7 +1303,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
     // Порог адаптивный: днём светится только диск солнца (небо ~0.6,
     // солнце ~7), ночью — луна и её ореол (луна ~1.5, небо ~0.05).
-    float th = mix(2.6, 0.72, g_darkness);
+    float th = mix(mix(1.45,0.72,g_darkness),0.85,g_twilight);
     float k = smoothstep(th, th * 1.8, l);
     fragColor = vec4(c * k, 1.0);
 }
@@ -1334,14 +1334,15 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     vec2 uv = fragCoord / iResolution.xy;
     vec3 col = texture(iChannel0, uv).rgb;
     vec3 bloom = texture(iChannel1, uv).rgb;
-    // Сила свечения: ночью полная, днём умеренная (небо и так светлое).
-    col += bloom * mix(0.70, 0.92, g_darkness);
+    // Ночью бережём контраст лунной карты, особенно в красных тонах.
+    col += bloom * mix(0.70, mix(0.56,0.43,g_blood), g_darkness);
     // Виньетка в духе Bloodborne.
     vec2 vq = (fragCoord - 0.5 * iResolution.xy) / iResolution.y;
     col *= 1.0 - 0.15 * smoothstep(0.55, 1.15, length(vq));
     vec3 g = nwGamma(nwTonemap(col));
     float luma = dot(g, vec3(0.2126, 0.7152, 0.0722));
     // Ночью — холодный почти монохром, днём цвет живой.
-    g = mix(vec3(luma), g, mix(0.56, 0.74, g_darkness));
+    float saturation = max(mix(0.64,0.83,g_darkness),0.95*g_twilight);
+    g = mix(vec3(luma),g,mix(saturation,0.98,g_blood));
     fragColor = vec4(g, 1.0);
 }
