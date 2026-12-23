@@ -1,0 +1,22 @@
+# Moonlake — HDR scene and optical bloom.
+shader moonlake.glsl
+pass {
+  Scene {
+    format rgba16f
+    ch0 moonlake-noise.png
+    wrap repeat
+    filter linear
+  }
+  Bright {
+    ch0 Scene
+    scale 0.25
+  }
+  Blur {
+    ch0 Bright
+    scale 0.25
+  }
+}
+image {
+  ch0 Scene
+  ch1 Blur
+}
