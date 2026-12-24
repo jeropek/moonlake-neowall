@@ -1,6 +1,6 @@
 # Moonlake
 
-A live wallpaper for NeoWall inspired by the Lake of Moons in Bloodborne.
+A live wallpaper for NeoWall and Wallpaper Engine inspired by the Lake of Moons in Bloodborne.
 
 ![Moonlake: day and night](preview.jpg)
 
@@ -9,7 +9,7 @@ A live wallpaper for NeoWall inspired by the Lake of Moons in Bloodborne.
 - NeoWall 0.11.1 or newer
 - everything else is in this repository
 
-## Installation
+## NeoWall installation
 
 ```sh
 cp shaders/* ~/.config/neowall/shaders/
