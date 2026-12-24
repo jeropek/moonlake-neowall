@@ -1,43 +1,43 @@
 # Moonlake
 
-Живые обои для NeoWall по мотивам Озера лунного отражения из Bloodborne.
+A live wallpaper for NeoWall inspired by the Lake of Moons in Bloodborne.
 
-![Moonlake: сутки](preview.jpg)
+![Moonlake: day and night](preview.jpg)
 
-## Что нужно
+## Requirements
 
-- NeoWall 0.11.1 или новее
-- всё остальное — в файлах репозитория
+- NeoWall 0.11.1 or newer
+- everything else is in this repository
 
-## Установка
+## Installation
 
 ```sh
 cp shaders/* ~/.config/neowall/shaders/
 ```
 
-В `~/.config/neowall/config.vibe` укажите:
+In `~/.config/neowall/config.vibe`, set:
 
 ```text
 shader moonlake.neowall
 ```
 
-и перезагрузите обои:
+Then reload the wallpaper:
 
 ```sh
 neowall reload
 ```
 
-Если хочется посмотреть кадр, не трогая рабочий стол:
+If you'd like to render a frame without touching your desktop:
 
 ```sh
 neowall render moonlake.neowall --at 00:15 -o bloodmoon.png
 ```
 
-## Настройка
+## Configuration
 
-По умолчанию небо считается по московскому времени. Широта, долгота и часовой пояс — в самом начале
-`shaders/moonlake.glsl`, переменные `LAT`, `LON`, `TZ`.
+The sky is computed for Moscow time by default. Latitude, longitude and time zone
+live at the very top of `shaders/moonlake.glsl` — `LAT`, `LON` and `TZ`.
 
-## Кредиты
+## Credits
 
-Карта Луны — LRO colour map, [NASA SVS CGI Moon Kit](https://svs.gsfc.nasa.gov/4720).
+Lunar map: LRO colour map, [NASA SVS CGI Moon Kit](https://svs.gsfc.nasa.gov/4720).
