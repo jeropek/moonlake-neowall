@@ -33,6 +33,30 @@ If you'd like to render a frame without touching your desktop:
 neowall render moonlake.neowall --at 00:15 -o bloodmoon.png
 ```
 
+## Wallpaper Engine
+
+The same shader also runs in Wallpaper Engine as a web wallpaper. It lives in
+`wallpaper-engine/moonlake/` and is published in the Steam Workshop:
+
+<https://steamcommunity.com/sharedfiles/filedetails/?id=3862475292>
+
+To install it locally instead, copy `wallpaper-engine/moonlake/` somewhere
+outside the repository, then in Wallpaper Engine open Wallpaper Editor and drag
+`index.html` onto *Create Wallpaper*.
+
+`wallpaper-engine/build.py` regenerates `moonlake/shaders.js` (the four passes
+as WebGL 2 fragment shaders) from `shaders/moonlake.glsl`:
+
+```sh
+python3 wallpaper-engine/build.py
+```
+
+The web version keeps the passes, their resolutions (Scene 1:1, Bright and Blur
+0.25) and the RGBA16F HDR targets of the NeoWall shader, so it looks the same:
+`iDate` comes from the local clock and `iTime` counts seconds since the
+wallpaper started. It renders the same frame as `neowall render` to within
+0.02/255 on average.
+
 ## Configuration
 
 The sky is computed for Moscow time by default. Latitude, longitude and time zone
