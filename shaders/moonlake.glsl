@@ -1239,29 +1239,18 @@ float cloudMass(float shape, vec2 uv, vec4 sun, vec4 moon) {
     return smoothstep(edge-0.075,edge+0.135,shape);
 }
 
-// Integrate lit haze in front of the cloud deck (camera depth 0, deck 1).
-// For each point, trace toward a finite light behind the deck, evaluating
-// extinction where that ray meets it. No angular stripes or radial blur.
-float airScatter(vec3 rd, vec3 light, vec2 screen, vec2 source, vec4 sun, vec4 moon) {
+// Lit haze in front of the cloud deck. The deck sits at a fixed depth, so the
+// fog density along the view ray is z*z*exp(-a*z) — its integral over [0,1] is
+// closed form. Staying outside the cloud detail keeps the overhead glow the
+// old per-step march gave, without the shafts the cloud pattern cast into it.
+float airScatter(vec3 rd, vec3 light, vec2 screen) {
     float mu = max(dot(rd,light),0.0);
     float cone = smoothstep(0.51,0.81,mu);
     if (cone <= 0.0) return 0.0;
-    const float lightDepth = 2.35;
-    const int STEPS = 10;
-    float sum = 0.0;
     float nearFog = lakeNoise(screen*vec2(1.4,2.1)+vec2(47.2,0.003*iTime));
-    for (int i=0; i<STEPS; ++i) {
-        float z = (float(i)+0.5)/float(STEPS);
-        float shadowT = (1.0-z)*lightDepth/(lightDepth-z);
-        vec2 uv = mix(screen,source,shadowT);
-        float mass = cloudMass(cloudShape(uv),uv,sun,moon);
-        float transmission = exp(-5.0*mass);
-        float height = max(rd.y,0.0)*z;
-        // More lit material in the mid-distance, falling off above the lake.
-        float density = z*z*exp(-z*1.55-height*mix(3.6,6.9,nearFog));
-        sum += transmission*density;
-    }
-    return sum*(7.7/float(STEPS))*cone*pow(mu,3.6);
+    float a = 1.55 + max(rd.y,0.0)*mix(3.6,6.9,nearFog);
+    float integral = (2.0 - exp(-a)*(a*a + 2.0*a + 2.0))/(a*a*a);
+    return integral*7.7*0.50*cone*pow(mu,3.6);
 }
 
 vec3 skyFull(vec3 rd, vec2 screen) {
@@ -1319,11 +1308,11 @@ vec3 skyFull(vec3 rd, vec2 screen) {
 
     // In-scattering is in front of the cloud layer, not painted on the disks.
     if (solar > 0.001) {
-        float shafts = airScatter(rd,g_sunDirV,screen,sunXY,sun,moon);
+        float shafts = airScatter(rd,g_sunDirV,screen);
         col += mix(vec3(0.18,0.23,0.28),twilightTint()*0.62,g_twilight)*solar*shafts;
     }
     if (g_moonWash > 0.001) {
-        float shafts = airScatter(rd,g_moonDirV,screen,moonXY,sun,moon);
+        float shafts = airScatter(rd,g_moonDirV,screen);
         col += cold*0.43*g_moonWash*shafts;
     }
     return col;
