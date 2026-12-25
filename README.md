@@ -43,7 +43,33 @@ The same shader also runs in Wallpaper Engine as a web wallpaper. It lives in
 ## Configuration
 
 The sky is computed for Moscow time by default. Latitude, longitude and time zone
-live at the very top of `shaders/moonlake.glsl` — `LAT`, `LON` and `TZ`.
+live at the very top of `shaders/moonlake.glsl` — `LAT`, `LON` and `TZ`:
+
+```glsl
+#define LAT 55.7558
+#define LON 37.6173
+#define TZ  3.0
+```
+
+### Wallpaper Engine version
+
+`wallpaper-engine/moonlake/` has no `.glsl` file: the shader is baked into
+`shaders.js`, one copy per pass (Scene, Bright, Blur, Image). `LAT`, `LON` and
+`TZ` are repeated in all four copies, so change them in each one — the four
+blocks at the top of the pass bodies, `grep -c '#define LAT' shaders.js` prints
+4:
+
+```sh
+cd wallpaper-engine/moonlake
+sed -i 's/^#define LAT .*/#define LAT 59.9343/; s/^#define LON .*/#define LON 30.3351/; s/^#define TZ .*/#define TZ  3.0/' shaders.js
+```
+
+The frame rate is a wallpaper property: Wallpaper Engine hands the user's limit
+to `app.js` (`applyGeneralProperties`). Until it does, `app.js` uses
+`const settings = { fps: 30 }` at the top of the file.
+
+The bloom size is `BLOOM_SCALE = 0.25` in `app.js` — the `scale 0.25` of the
+Bright and Blur passes in `shaders/moonlake.neowall`.
 
 ## Credits
 
